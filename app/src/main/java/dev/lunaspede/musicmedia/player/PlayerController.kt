@@ -12,7 +12,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -60,6 +59,7 @@ class PlayerController(private val context: Context) {
 
     fun connect() {
         if (controllerFuture != null) return
+        PlaybackService.onAudioSessionIdChanged = { applyEqualizer() }
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
@@ -82,7 +82,6 @@ class PlayerController(private val context: Context) {
         override fun onPlaybackStateChanged(playbackState: Int) { syncFromPlayer() }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { shuffleEnabled = shuffleModeEnabled }
         override fun onRepeatModeChanged(mode: Int) { repeatMode = mode }
-        override fun onAudioSessionIdChanged(sessionId: Int) { applyEqualizer() }
         override fun onEvents(player: Player, events: Player.Events) { syncFromPlayer() }
     }
 
@@ -94,6 +93,12 @@ class PlayerController(private val context: Context) {
         shuffleEnabled = c.shuffleModeEnabled
         repeatMode = c.repeatMode
         currentIndex = c.currentMediaItemIndex
+
+        // Restore queue after process recreation: MediaController holds the service's items,
+        // but this PlayerController instance may have an empty in-memory queue.
+        if (c.mediaItemCount > 0 && queue.size != c.mediaItemCount) {
+            queue = (0 until c.mediaItemCount).mapNotNull { i -> c.getMediaItemAt(i).toTrack() }
+        }
         val idx = c.currentMediaItemIndex
         if (idx in queue.indices) {
             val newTrack = queue[idx]
@@ -101,8 +106,27 @@ class PlayerController(private val context: Context) {
                 currentTrack = newTrack
                 prefs.recordPlayed(newTrack.id)
             }
+        } else if (queue.isEmpty()) {
+            currentTrack = null
         }
         applyEqualizer()
+    }
+
+    private fun MediaItem.toTrack(): Track? {
+        val id = mediaId.toLongOrNull() ?: return null
+        val uri = localConfiguration?.uri ?: return null
+        return Track(
+            id = id,
+            title = mediaMetadata.title?.toString() ?: "Unknown",
+            artist = mediaMetadata.artist?.toString() ?: "Unknown artist",
+            album = mediaMetadata.albumTitle?.toString() ?: "Unknown album",
+            albumId = 0,
+            durationMs = mediaMetadata.durationMs ?: 0L,
+            contentUri = uri,
+            albumArtUri = mediaMetadata.artworkUri,
+            dateAdded = 0L,
+            folderName = "Music"
+        )
     }
 
     private fun startProgressLoop() {
@@ -113,7 +137,7 @@ class PlayerController(private val context: Context) {
                     progressMs = it.currentPosition.coerceAtLeast(0L)
                     durationMs = it.duration.coerceAtLeast(0L)
                 }
-                delay(500)
+                delay(400)
             }
         }
     }
@@ -129,7 +153,7 @@ class PlayerController(private val context: Context) {
                     prefs.setSleepTimerEndMs(0L)
                     sleepEndMs = 0L
                 }
-                delay(2000)
+                delay(1500)
             }
         }
     }
@@ -174,32 +198,37 @@ class PlayerController(private val context: Context) {
         if (this.size >= size) take(size) else this + List(size - this.size) { fill }
 
     private fun applyEqualizer() {
-        val sessionId = (controller as? ExoPlayer)?.audioSessionId ?: return
-        if (sessionId == 0 || sessionId == lastSessionId && equalizer != null) return
-        lastSessionId = sessionId
+        val sessionId = PlaybackService.audioSessionId
+        if (sessionId == 0) return
         try {
-            equalizer?.release()
-            val eq = Equalizer(0, sessionId)
+            val eq = if (equalizer != null && lastSessionId == sessionId) {
+                equalizer!!
+            } else {
+                equalizer?.release()
+                Equalizer(0, sessionId).also { equalizer = it }
+            }
+            lastSessionId = sessionId
+            eq.enabled = equalizerOn
             val range = eq.bandLevelRange
             val min = range[0]
             val max = range[1]
-            eq.enabled = equalizerOn
             for (i in 0 until minOf(eq.numberOfBands.toInt(), eqBands.size)) {
                 val pct = eqBands[i] / 100f
                 eq.setBandLevel(i.toShort(), (min + (max - min) * ((pct + 1f) / 2f)).toInt().toShort())
             }
-            equalizer = eq
         } catch (_: Exception) { }
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
         val c = controller ?: return
+        if (tracks.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         queue = tracks
-        currentIndex = startIndex
-        currentTrack = tracks.getOrNull(startIndex)
-        currentTrack?.let { prefs.recordPlayed(it.id) }
+        currentIndex = safeIndex
+        currentTrack = tracks[safeIndex]
+        prefs.recordPlayed(tracks[safeIndex].id)
         val items = tracks.map { it.toMediaItem() }
-        c.setMediaItems(items, startIndex, 0L)
+        c.setMediaItems(items, safeIndex, 0L)
         c.prepare()
         c.play()
     }
@@ -218,17 +247,34 @@ class PlayerController(private val context: Context) {
         }
     }
 
-    fun next() { controller?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() else it.seekTo(0, 0) } }
+    fun next() {
+        val c = controller ?: return
+        if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekTo(0, 0)
+    }
+
     fun previous() {
         val c = controller ?: return
-        if (c.currentPosition > 3000) c.seekTo(0) else if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem() else c.seekTo(0)
+        if (c.currentPosition > 3000) c.seekTo(0)
+        else if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
+        else c.seekTo(0)
     }
-    fun seekTo(ms: Long) { controller?.seekTo(ms) }
+
+    fun seekTo(ms: Long) { controller?.seekTo(ms.coerceAtLeast(0L)) }
+
     fun addToQueue(track: Track, playNext: Boolean) {
         val c = controller ?: return
         val item = track.toMediaItem()
         if (playNext) c.addMediaItem((c.currentMediaItemIndex + 1).coerceAtMost(c.mediaItemCount), item)
         else c.addMediaItem(item)
+        syncFromPlayer()
+    }
+
+    fun removeFromQueue(index: Int) {
+        val c = controller ?: return
+        if (index in 0 until c.mediaItemCount && index != c.currentMediaItemIndex) {
+            c.removeMediaItem(index)
+            syncFromPlayer()
+        }
     }
 
     fun seekToIndex(index: Int) {
@@ -260,6 +306,8 @@ class PlayerController(private val context: Context) {
         timerJob?.cancel()
         try { equalizer?.release() } catch (_: Exception) { }
         equalizer = null
+        lastSessionId = -1
+        if (PlaybackService.onAudioSessionIdChanged != null) PlaybackService.onAudioSessionIdChanged = null
         controller?.removeListener(listener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null

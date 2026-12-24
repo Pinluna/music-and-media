@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -131,6 +133,7 @@ fun NowPlayingScreen(
     var showSleep by remember { mutableStateOf(false) }
     var showSpeed by remember { mutableStateOf(false) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     BackHandler(enabled = showQueue) { showQueue = false }
     val infinite = rememberInfiniteTransition(label = "np")
     val pulse by infinite.animateFloat(
@@ -200,7 +203,24 @@ fun NowPlayingScreen(
                 val artSize = minOf(300.dp, maxWidth * 0.6f, maxHeight * 0.95f)
                 val discSize = artSize * 0.875f
                 val imageSize = artSize * 0.81f
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(artSize)) {
+                var dragX by remember { mutableFloatStateOf(0f) }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(artSize)
+                        .pointerInput(track?.id) {
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { _, amount -> dragX += amount },
+                                onDragEnd = {
+                                    if (dragX < -90f) player.next()
+                                    else if (dragX > 90f) player.previous()
+                                    dragX = 0f
+                                },
+                                onDragCancel = { dragX = 0f }
+                            )
+                        }
+                        .graphicsLayer { translationX = dragX.coerceIn(-70f, 70f) }
+                ) {
                     Canvas(modifier = Modifier.size(artSize).graphicsLayer { scaleX = pulse; scaleY = pulse }) {
                         drawCircle(
                             brush = Brush.sweepGradient(
@@ -349,6 +369,7 @@ fun NowPlayingScreen(
                 ExtraTool(Icons.Rounded.Timer, "Timer", player.sleepEndMs > System.currentTimeMillis()) { showSleep = true }
                 ExtraTool(Icons.Rounded.GraphicEq, "EQ", player.equalizerOn) { showEq = true }
                 ExtraTool(Icons.Rounded.Speed, "Speed", player.currentSpeed != 1f) { showSpeed = true }
+                ExtraTool(Icons.Rounded.Lyrics, "Lyrics", false) { showLyrics = true }
                 ExtraTool(Icons.Rounded.PlaylistAdd, "Playlist", false) { showPlaylistPicker = true }
             }
 
@@ -416,6 +437,14 @@ fun NowPlayingScreen(
                                             Text(qTrack.artist, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         Text(formatDuration(qTrack.durationMs), color = TextTertiary, fontSize = 11.sp)
+                                        if (!active) {
+                                            IconButton(
+                                                onClick = { player.removeFromQueue(idx) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Remove from queue", tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                            }
+                                        } else Spacer(Modifier.size(28.dp))
                                     }
                                 }
                             }
@@ -431,6 +460,9 @@ fun NowPlayingScreen(
     if (showSpeed) PlaybackSpeedDialog(player) { showSpeed = false }
     if (showPlaylistPicker && track != null) {
         PlaylistPickerDialog(prefs, track.id) { showPlaylistPicker = false }
+    }
+    if (showLyrics && track != null) {
+        LyricsDialog(player, track) { showLyrics = false }
     }
 }
 

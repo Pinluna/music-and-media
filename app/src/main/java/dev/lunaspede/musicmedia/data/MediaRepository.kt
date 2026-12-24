@@ -39,7 +39,7 @@ class MediaRepository(private val context: Context) {
             MediaStore.Images.Media.SIZE
         )
         val sort = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        context.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
+        try { context.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
             val idC = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
             val nameC = c.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
             val takenC = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
@@ -70,7 +70,7 @@ class MediaRepository(private val context: Context) {
                     )
                 )
             }
-        }
+        } } catch (_: Exception) { }
         return items
     }
 
@@ -91,7 +91,7 @@ class MediaRepository(private val context: Context) {
             MediaStore.Video.Media.SIZE
         )
         val sort = "${MediaStore.Video.Media.DATE_ADDED} DESC"
-        context.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
+        try { context.contentResolver.query(collection, projection, null, null, sort)?.use { c ->
             val idC = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
             val nameC = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
             val takenC = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_TAKEN)
@@ -123,7 +123,7 @@ class MediaRepository(private val context: Context) {
                     )
                 )
             }
-        }
+        } } catch (_: Exception) { }
         return items
     }
 
@@ -156,7 +156,9 @@ class MediaRepository(private val context: Context) {
     }
 
     fun buildBuckets(items: List<MediaItem>): List<MediaBucket> {
-        return items.groupBy { it.bucketId }.map { (id, list) ->
+        val groups = linkedMapOf<String, MutableList<MediaItem>>()
+        for (item in items) groups.getOrPut(item.bucketId) { mutableListOf() }.add(item)
+        return groups.map { (id, list) ->
             val sorted = list.sortedByDescending { if (it.dateTaken > 0) it.dateTaken else it.dateAdded * 1000L }
             MediaBucket(
                 id = id,
@@ -164,7 +166,7 @@ class MediaRepository(private val context: Context) {
                 coverUri = sorted.first().uri,
                 count = list.size
             )
-        }.sortedByDescending { bucket -> items.filter { it.bucketId == bucket.id }.maxOfOrNull { if (it.dateTaken > 0) it.dateTaken else it.dateAdded * 1000L } ?: 0L }
+        }.sortedByDescending { it.count }
     }
 
     private fun sameDay(a: Calendar, b: Calendar): Boolean {

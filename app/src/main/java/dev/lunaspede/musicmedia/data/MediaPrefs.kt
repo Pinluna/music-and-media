@@ -22,6 +22,8 @@ class MediaPrefs(context: Context) {
     fun setGroupBy(mode: String) { prefs.edit().putString("media_group", mode).apply() }
     fun sortOrder(): String = prefs.getString("media_sort", "desc") ?: "desc"
     fun setSortOrder(order: String) { prefs.edit().putString("media_sort", order).apply() }
+    fun sortBy(): String = prefs.getString("media_sort_by", "date") ?: "date"
+    fun setSortBy(by: String) { prefs.edit().putString("media_sort_by", by).apply() }
 
     fun slideshowSeconds(): Int = prefs.getInt("slideshow_sec", 3)
     fun setSlideshowSeconds(sec: Int) { prefs.edit().putInt("slideshow_sec", sec).apply() }

@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -240,6 +242,66 @@ fun PlaylistPickerDialog(
                                 Spacer(Modifier.width(8.dp))
                                 Icon(Icons.Rounded.Check, contentDescription = "In playlist", tint = Accent, modifier = Modifier.size(18.dp))
                             }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun LyricsDialog(
+    player: PlayerController,
+    track: dev.lunaspede.musicmedia.data.Track,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var lines by remember(track.id) { mutableStateOf<List<dev.lunaspede.musicmedia.data.LyricLine>>(emptyList()) }
+    var loading by remember(track.id) { mutableStateOf(true) }
+    LaunchedEffect(track.id) {
+        lines = dev.lunaspede.musicmedia.data.LyricsReader.load(context, track)
+        loading = false
+    }
+    val activeIndex = remember(lines, player.progressMs) {
+        var idx = -1
+        for (i in lines.indices) {
+            if (lines[i].timeMs <= player.progressMs) idx = i else break
+        }
+        idx
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close", color = Accent) } },
+        title = { Text("Lyrics", color = TextPrimary); Text(track.title, color = TextSecondary, fontSize = 12.sp, maxLines = 1) },
+        text = {
+            Box(modifier = Modifier.heightIn(max = 420.dp).fillMaxWidth()) {
+                when {
+                    loading -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Accent, modifier = Modifier.size(28.dp))
+                    }
+                    lines.isEmpty() -> Column {
+                        Text("No lyrics found for this song.", color = TextPrimary, fontSize = 14.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Tip: place a matching .lrc file next to the audio file, or add embedded lyrics to the song tag.",
+                            color = TextSecondary, fontSize = 12.sp
+                        )
+                    }
+                    else -> Column(modifier = Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                        lines.forEachIndexed { i, line ->
+                            val active = i == activeIndex
+                            Text(
+                                line.text.ifBlank { "♪" },
+                                color = if (active) Accent else TextSecondary,
+                                fontSize = if (active) 16.sp else 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { player.seekTo(line.timeMs) }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                            )
                         }
                     }
                 }

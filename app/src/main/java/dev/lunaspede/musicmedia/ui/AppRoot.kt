@@ -75,10 +75,12 @@ fun AppRoot(
             )
             HomeDest.MUSIC -> MusicShell(
                 player = player,
-                onBackHome = { dest = HomeDest.HOME }
+                onBackHome = { dest = HomeDest.HOME },
+                onRequestPermission = onRequestPermission
             )
             HomeDest.MEDIA -> MediaShell(
-                onBackHome = { dest = HomeDest.HOME }
+                onBackHome = { dest = HomeDest.HOME },
+                onRequestPermission = onRequestPermission
             )
         }
     }

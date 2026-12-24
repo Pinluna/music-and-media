@@ -33,6 +33,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import dev.lunaspede.musicmedia.data.*
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import dev.lunaspede.musicmedia.player.PlayerController
 import dev.lunaspede.musicmedia.ui.components.GlassSurface
 import dev.lunaspede.musicmedia.ui.components.LiquidBackground
@@ -40,14 +44,15 @@ import dev.lunaspede.musicmedia.ui.theme.*
 
 private enum class MusicTab(val label: String) {
     TRACKS("Tracks"), ALBUMS("Albums"), ARTISTS("Artists"),
-    PLAYLISTS("Playlists"), FOLDERS("Folders"), RECENT("Recent"), TOP("Most played")
+    PLAYLISTS("Playlists"), FOLDERS("Folders"), GENRES("Genres"), RECENT("Recent"), TOP("Most played")
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MusicShell(
     player: PlayerController,
-    onBackHome: () -> Unit
+    onBackHome: () -> Unit,
+    onRequestPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repo = remember { MusicRepository(context) }
@@ -74,6 +79,10 @@ fun MusicShell(
     var openPlaylist by remember { mutableStateOf<String?>(null) }
     var openFolder by remember { mutableStateOf<String?>(null) }
     var renamePlaylist by remember { mutableStateOf<String?>(null) }
+    var openGenre by remember { mutableStateOf<String?>(null) }
+    var lyricsTrack by remember { mutableStateOf<Track?>(null) }
+    val needsAudioPermission = Build.VERSION.SDK_INT >= 33 &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED
 
     LaunchedEffect(Unit) {
         val t = repo.loadTracks()
@@ -110,6 +119,7 @@ fun MusicShell(
         val byId = tracks.associateBy { it.id }
         prefs.recentlyPlayed().mapNotNull { byId[it] }
     }
+    val genres = remember(tracks) { repo.buildGenres(tracks) }
     val topTracks = remember(dataVersion, tracks) {
         val counts = prefs.playCounts()
         val byId = tracks.associateBy { it.id }
@@ -121,12 +131,13 @@ fun MusicShell(
     BackHandler(enabled = true) {
         when {
             showNowPlaying -> showNowPlaying = false
-            showEq || showSleep || showSpeed || showCreatePlaylist || menuTrack != null || playlistPickerTrack != null || renamePlaylist != null -> {
+            showEq || showSleep || showSpeed || showCreatePlaylist || menuTrack != null || playlistPickerTrack != null || renamePlaylist != null || lyricsTrack != null -> {
                 showEq = false; showSleep = false; showSpeed = false; showCreatePlaylist = false
-                menuTrack = null; playlistPickerTrack = null; renamePlaylist = null
+                menuTrack = null; playlistPickerTrack = null; renamePlaylist = null; lyricsTrack = null
             }
             openPlaylist != null -> openPlaylist = null
             openFolder != null -> openFolder = null
+            openGenre != null -> openGenre = null
             selectedTab != MusicTab.TRACKS || query.isNotEmpty() || showFavoritesOnly -> {
                 query = ""; selectedTab = MusicTab.TRACKS; showFavoritesOnly = false
             }
@@ -171,6 +182,16 @@ fun MusicShell(
                 }
             }
 
+            if (needsAudioPermission) {
+                GlassSurface(modifier = Modifier.padding(horizontal = 14.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Audio access is off", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onRequestPermission) { Text("Allow", color = Accent) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+
             GlassSurface(modifier = Modifier.padding(horizontal = 14.dp).fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                 Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(20.dp))
@@ -196,7 +217,7 @@ fun MusicShell(
 
             Spacer(Modifier.height(10.dp))
 
-            if (openPlaylist == null && openFolder == null) {
+            if (openPlaylist == null && openFolder == null && openGenre == null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -277,6 +298,27 @@ fun MusicShell(
                             )
                         }
                     }
+                    openGenre != null -> {
+                        val gTracks = tracks.filter { it.genre == openGenre }
+                        key(favVersion) {
+                            TrackList(
+                                tracks = gTracks,
+                                current = player.currentTrack,
+                                isFavorite = { prefs.isFavorite(it.id) },
+                                onToggleFavorite = { t -> prefs.toggleFavorite(t.id); favVersion++ },
+                                onPlay = { t -> player.playTrack(t, gTracks) },
+                                onMore = { menuTrack = it },
+                                header = {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+                                        Button(
+                                            onClick = { if (gTracks.isNotEmpty()) player.playTracks(gTracks, 0) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Accent.copy(alpha = 0.22f), contentColor = Accent)
+                                        ) { Text("Play genre") }
+                                    }
+                                }
+                            )
+                        }
+                    }
                     openFolder != null -> {
                         val fTracks = tracks.filter { it.folderName == openFolder }
                         key(favVersion) {
@@ -326,6 +368,10 @@ fun MusicShell(
                     selectedTab == MusicTab.FOLDERS -> FolderList(
                         folders = folders,
                         onOpen = { openFolder = it }
+                    )
+                    selectedTab == MusicTab.GENRES -> GenreList(
+                        genres = genres,
+                        onOpen = { openGenre = it }
                     )
                     selectedTab == MusicTab.RECENT -> key(dataVersion, favVersion) {
                         TrackList(
@@ -380,6 +426,7 @@ fun MusicShell(
     if (showCreatePlaylist) CreatePlaylistDialog(prefs) { bumpData(); showCreatePlaylist = false }
     if (renamePlaylist != null) RenamePlaylistDialog(prefs, renamePlaylist!!) { bumpData(); renamePlaylist = null }
     playlistPickerTrack?.let { PlaylistPickerDialog(prefs, it) { playlistPickerTrack = null; bumpData() } }
+    lyricsTrack?.let { LyricsDialog(player, it) { lyricsTrack = null } }
 
     menuTrack?.let { t ->
         AlertDialog(
@@ -390,6 +437,7 @@ fun MusicShell(
                 Column {
                     listOf(
                         "Add to playlist" to { playlistPickerTrack = t.id },
+                        "Lyrics" to { lyricsTrack = t },
                         "Play next" to { player.addToQueue(t, true) },
                         "Add to queue" to { player.addToQueue(t, false) },
                         if (prefs.isFavorite(t.id)) "Remove from favorites" to { prefs.toggleFavorite(t.id); favVersion++ }
@@ -645,6 +693,36 @@ private fun FolderList(
                         modifier = Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(Accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Rounded.Folder, contentDescription = null, tint = Accent, modifier = Modifier.size(28.dp)) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${list.size} songs", color = TextSecondary, fontSize = 12.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextTertiary)
+                }
+            }
+        }
+        item { Spacer(Modifier.height(80.dp)) }
+    }
+}
+
+@Composable
+private fun GenreList(
+    genres: List<Pair<String, List<Track>>>,
+    onOpen: (String) -> Unit
+) {
+    if (genres.isEmpty()) {
+        EmptyState("No genres found", "Genre tags from your songs appear here.")
+        return
+    }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(genres, key = { it.first }) { (name, list) ->
+            GlassSurface(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen(name) }, shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(Accent2.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Accent2, modifier = Modifier.size(26.dp)) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

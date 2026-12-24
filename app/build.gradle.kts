@@ -13,14 +13,16 @@ android {
         applicationId = "dev.lunaspede.musicmedia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2286
+        versionName = "2.28.6"
         vectorDrawables { useSupportLibrary = true }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Sign with the same key as debug builds so users can update in place from earlier releases
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {

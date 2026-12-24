@@ -97,6 +97,7 @@ private fun PhotoEditor(item: MediaItem, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var source by remember { mutableStateOf<Bitmap?>(null) }
+    var decodeFailed by remember { mutableStateOf(false) }
     var rotation by remember { mutableIntStateOf(0) }
     var flipH by remember { mutableStateOf(false) }
     var cropRatio by remember { mutableStateOf(CropRatio.ORIGINAL) }
@@ -107,6 +108,7 @@ private fun PhotoEditor(item: MediaItem, onClose: () -> Unit) {
 
     LaunchedEffect(item.uri) {
         source = withContext(Dispatchers.IO) { decodeBitmap(context, item.uri) }
+        decodeFailed = source == null
     }
 
     LaunchedEffect(source, rotation, flipH, cropRatio, adjustments) {
@@ -175,6 +177,12 @@ private fun PhotoEditor(item: MediaItem, onClose: () -> Unit) {
                             .fillMaxSize()
                             .clip(RoundedCornerShape(16.dp))
                     )
+                } else if (decodeFailed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = TextTertiary, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("Could not open this image", color = TextSecondary, fontSize = 14.sp)
+                    }
                 } else {
                     CircularProgressIndicator(color = Accent)
                 }
@@ -287,7 +295,7 @@ private fun decodeBitmap(context: Context, uri: Uri): Bitmap? {
                 BitmapFactory.decodeStream(input2, null, BitmapFactory.Options().apply { inSampleSize = scale })
             }
         }
-    } catch (_: Exception) { null }
+    } catch (_: Throwable) { null }
 }
 
 private fun renderEdited(
@@ -388,7 +396,6 @@ private fun VideoEditor(item: MediaItem, onClose: () -> Unit) {
         }
     }
     DisposableEffect(item.uri) { onDispose { exoPlayer.release() } }
-    var tempPath by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item.uri) {
         val retriever = MediaMetadataRetriever()
@@ -416,7 +423,6 @@ private fun VideoEditor(item: MediaItem, onClose: () -> Unit) {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(java.util.Date())
                         val name = "Edited_${stamp}.mp4"
                         val path = java.io.File(context.cacheDir, name).absolutePath
-                        tempPath = path
                         val clipped = ExoMediaItem.Builder()
                             .setUri(item.uri)
                             .setClippingConfiguration(
@@ -430,14 +436,18 @@ private fun VideoEditor(item: MediaItem, onClose: () -> Unit) {
                         val transformer = Transformer.Builder(context).build()
                         transformer.addListener(object : Transformer.Listener {
                             override fun onTransformationCompleted(inputMediaItem: ExoMediaItem, result: androidx.media3.transformer.TransformationResult) {
-                                val ok = MediaSaver.saveVideoFile(context, java.io.File(path), name)
-                                java.io.File(path).delete()
-                                processing = false
-                                if (ok) {
-                                    Toast.makeText(context, "Saved as new copy", Toast.LENGTH_SHORT).show()
-                                    onClose()
-                                } else {
-                                    Toast.makeText(context, "Could not save video", Toast.LENGTH_SHORT).show()
+                                scope.launch(Dispatchers.IO) {
+                                    val ok = MediaSaver.saveVideoFile(context, java.io.File(path), name)
+                                    java.io.File(path).delete()
+                                    withContext(Dispatchers.Main) {
+                                        processing = false
+                                        if (ok) {
+                                            Toast.makeText(context, "Saved as new copy", Toast.LENGTH_SHORT).show()
+                                            onClose()
+                                        } else {
+                                            Toast.makeText(context, "Could not save video", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                 }
                             }
                             override fun onTransformationError(inputMediaItem: ExoMediaItem, exception: java.lang.Exception) {

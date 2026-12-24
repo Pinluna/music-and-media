@@ -46,12 +46,16 @@ import dev.lunaspede.musicmedia.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.provider.MediaStore
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 
 private enum class MediaTab(val label: String) { PHOTOS("Photos"), ALBUMS("Albums"), FAVORITES("Favorites"), TRASH("Trash") }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MediaShell(onBackHome: () -> Unit) {
+fun MediaShell(onBackHome: () -> Unit, onRequestPermission: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember { MediaRepository(context) }
@@ -74,10 +78,21 @@ fun MediaShell(onBackHome: () -> Unit) {
     var contextItem by remember { mutableStateOf<MediaItem?>(null) }
     var viewMenu by remember { mutableStateOf(false) }
     var favVersion by remember { mutableIntStateOf(0) }
+    var showCollage by remember { mutableStateOf(false) }
+    var showSlideSettings by remember { mutableStateOf(false) }
+    val needsMediaPermission = Build.VERSION.SDK_INT >= 33 &&
+        (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED ||
+         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED)
 
     suspend fun reload() {
         var items = repo.loadAllMedia()
-        if (prefs.sortOrder() == "asc") items = items.sortedBy { if (it.dateTaken > 0) it.dateTaken else it.dateAdded * 1000L }
+        val ascending = prefs.sortOrder() == "asc"
+        items = when (prefs.sortBy()) {
+            "name" -> if (ascending) items.sortedBy { it.displayName.lowercase() }
+                      else items.sortedByDescending { it.displayName.lowercase() }
+            "size" -> if (ascending) items.sortedBy { it.size } else items.sortedByDescending { it.size }
+            else -> if (ascending) items.sortedBy { if (it.dateTaken > 0) it.dateTaken else it.dateAdded * 1000L } else items
+        }
         allItems = items
         sections = when (prefs.groupBy()) {
             "month" -> groupByPeriod(items, "yyyy-MM")
@@ -122,6 +137,8 @@ fun MediaShell(onBackHome: () -> Unit) {
 
     BackHandler(enabled = true) {
         when {
+            showCollage -> showCollage = false
+            showSlideSettings -> showSlideSettings = false
             editingItem != null -> editingItem = null
             slideshow != null -> slideshow = null
             contextItem != null -> contextItem = null
@@ -171,8 +188,14 @@ fun MediaShell(onBackHome: () -> Unit) {
                     Box {
                         IconButton(onClick = { viewMenu = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = "View options", tint = TextPrimary) }
                         DropdownMenu(expanded = viewMenu, onDismissRequest = { viewMenu = false }) {
+                            listOf("date" to "Sort by date", "name" to "Sort by name", "size" to "Sort by size").forEach { (k, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(if (prefs.sortBy() == k) "$label ✓" else label) },
+                                    onClick = { prefs.setSortBy(k); viewMenu = false; scope.launch { reload() } }
+                                )
+                            }
                             DropdownMenuItem(
-                                text = { Text(if (prefs.sortOrder() == "desc") "Newest first ✓" else "Oldest first") },
+                                text = { Text(if (prefs.sortOrder() == "desc") "Descending ✓" else "Ascending") },
                                 onClick = { prefs.setSortOrder(if (prefs.sortOrder() == "desc") "asc" else "desc"); viewMenu = false; scope.launch { reload() } }
                             )
                             listOf("day" to "Group by day", "month" to "Group by month", "year" to "Group by year").forEach { (k, label) ->
@@ -182,11 +205,16 @@ fun MediaShell(onBackHome: () -> Unit) {
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Slideshow") },
-                                onClick = {
-                                    viewMenu = false
-                                    if (allItems.isNotEmpty()) slideshow = 0
-                                }
+                                text = { Text("Create collage") },
+                                onClick = { viewMenu = false; showCollage = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Slideshow settings") },
+                                onClick = { viewMenu = false; showSlideSettings = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Start slideshow") },
+                                onClick = { viewMenu = false; if (allItems.isNotEmpty()) slideshow = 0 }
                             )
                             DropdownMenuItem(
                                 text = { Text("Select items") },
@@ -195,6 +223,16 @@ fun MediaShell(onBackHome: () -> Unit) {
                         }
                     }
                 }
+            }
+
+            if (needsMediaPermission) {
+                GlassSurface(modifier = Modifier.padding(horizontal = 14.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Some photos or videos are hidden", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onRequestPermission) { Text("Allow", color = Accent2) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
 
             // Search
@@ -330,11 +368,12 @@ fun MediaShell(onBackHome: () -> Unit) {
             title = { Text(ctx.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
-                    listOf(
+                    listOfNotNull(
                         "Edit" to { editingItem = ctx },
                         if (prefs.isFavorite(ctx)) "Remove favorite" to { prefs.toggleFavorite(ctx); favVersion++ }
                         else "Add to favorites" to { prefs.toggleFavorite(ctx); favVersion++ },
                         "Share" to { shareItem(context, ctx) },
+                        if (ctx.type == MediaType.IMAGE) "Set as wallpaper" to { setAsWallpaper(context, ctx) } else null,
                         "Move to trash" to { moveToTrash(listOf(ctx)) },
                         "Delete permanently" to { requestDelete(listOf(ctx)) }
                     ).forEach { (label, action) ->
@@ -353,6 +392,13 @@ fun MediaShell(onBackHome: () -> Unit) {
         )
     }
 
+    if (showCollage) CollageMaker(items = allItems, onClose = { showCollage = false; scope.launch { reload() } })
+    if (showSlideSettings) SlideshowSettingsDialog(
+        seconds = prefs.slideshowSeconds(),
+        onChange = { prefs.setSlideshowSeconds(it) },
+        onStart = { showSlideSettings = false; if (allItems.isNotEmpty()) slideshow = 0 },
+        onDismiss = { showSlideSettings = false }
+    )
     editingItem?.let { MediaEditor(item = it, onClose = { editingItem = null; scope.launch { reload() }; favVersion++ }) }
 
     val slideIdx = slideshow
@@ -670,4 +716,48 @@ private fun shareItem(context: android.content.Context, item: MediaItem) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "Share"))
+}
+
+private fun setAsWallpaper(context: android.content.Context, item: MediaItem) {
+    try {
+        val intent = Intent(Intent.ACTION_SET_WALLPAPER).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_STREAM, item.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Set as wallpaper"))
+    } catch (_: Exception) { }
+}
+
+@Composable
+private fun SlideshowSettingsDialog(
+    seconds: Int,
+    onChange: (Int) -> Unit,
+    onStart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onStart) { Text("Start slideshow", color = Accent2) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        title = { Text("Slideshow settings") },
+        text = {
+            Column {
+                Text("Time per photo", color = TextSecondary, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 5, 8).forEach { s ->
+                        FilterChip(
+                            selected = seconds == s,
+                            onClick = { onChange(s) },
+                            label = { Text("${s}s") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Accent2.copy(alpha = 0.25f),
+                                selectedLabelColor = Accent2
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    )
 }

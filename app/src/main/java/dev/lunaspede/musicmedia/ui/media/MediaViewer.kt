@@ -5,9 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -21,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -231,34 +232,107 @@ private fun InfoRow(k: String, v: String) {
 
 @Composable
 private fun ZoomableImage(item: MediaItem, onTap: () -> Unit) {
+    val context = LocalContext.current
+    val touchSlop = remember { android.view.ViewConfiguration.get(context).scaledTouchSlop }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
-    val state = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 5f)
-        if (scale > 1f) {
-            offsetX += panChange.x
-            offsetY += panChange.y
-        } else {
-            offsetX = 0f; offsetY = 0f
-        }
+    var boxSize by remember(item.id) { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
+
+    fun clampOffsets(s: Float, x: Float, y: Float): Pair<Float, Float> {
+        if (s <= 1f) return 0f to 0f
+        val maxX = boxSize.width * (s - 1f) / 2f
+        val maxY = boxSize.height * (s - 1f) / 2f
+        return x.coerceIn(-maxX, maxX) to y.coerceIn(-maxY, maxY)
     }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { boxSize = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
             .pointerInput(item.id) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        if (scale > 1f) { scale = 1f; offsetX = 0f; offsetY = 0f } else { scale = 2.5f }
+                    onDoubleTap = { pos ->
+                        if (scale > 1.05f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            val target = 2.5f
+                            val cx = (size.width / 2f - pos.x) * (target - 1f)
+                            val cy = (size.height / 2f - pos.y) * (target - 1f)
+                            val (nx, ny) = clampOffsets(target, cx, cy)
+                            scale = target
+                            offsetX = nx
+                            offsetY = ny
+                        }
                     },
-                    onTap = { onTap() }
+                    onTap = { if (scale <= 1.05f) onTap() }
                 )
             }
-            .then(if (scale > 1f) Modifier.transformable(state) else Modifier),
+            .pointerInput(item.id) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var prevSingle = down.position
+                        val startPos = down.position
+                        var prevDistance = 0f
+                        var prevCentroid = Offset.Zero
+                        var pinching = false
+                        var panning = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.any { it.isConsumed }) break
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val dist = (p0 - p1).getDistance()
+                                val centroid = (p0 + p1) / 2f
+                                if (!pinching) {
+                                    pinching = true
+                                    panning = false
+                                    prevDistance = dist
+                                    prevCentroid = centroid
+                                } else {
+                                    val oldScale = scale
+                                    val factor = if (prevDistance > 4f) (dist / prevDistance) else 1f
+                                    val nextScale = (oldScale * factor).coerceIn(1f, 6f)
+                                    val ratio = nextScale / oldScale
+                                    val focalX = centroid.x - size.width / 2f
+                                    val focalY = centroid.y - size.height / 2f
+                                    val rawX = focalX - (focalX - offsetX) * ratio + (centroid.x - prevCentroid.x)
+                                    val rawY = focalY - (focalY - offsetY) * ratio + (centroid.y - prevCentroid.y)
+                                    val (nx, ny) = clampOffsets(nextScale, rawX, rawY)
+                                    scale = nextScale
+                                    offsetX = nx
+                                    offsetY = ny
+                                    prevDistance = dist
+                                    prevCentroid = centroid
+                                }
+                                pressed.forEach { it.consume() }
+                            } else if (scale > 1.01f) {
+                                val pos = pressed[0].position
+                                val delta = pos - prevSingle
+                                prevSingle = pos
+                                if (!panning && (pos - startPos).getDistance() > touchSlop) panning = true
+                                if (panning) {
+                                    val (nx, ny) = clampOffsets(scale, offsetX + delta.x, offsetY + delta.y)
+                                    offsetX = nx
+                                    offsetY = ny
+                                    pressed.forEach { it.consume() }
+                                }
+                            }
+                        }
+                        if (!pinching && scale <= 1.01f) {
+                            offsetX = 0f; offsetY = 0f
+                        }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current).data(item.uri).crossfade(true).build(),
+            model = ImageRequest.Builder(context).data(item.uri).crossfade(true).build(),
             contentDescription = item.displayName,
             contentScale = ContentScale.Fit,
             modifier = Modifier
