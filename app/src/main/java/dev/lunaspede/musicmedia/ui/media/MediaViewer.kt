@@ -1,6 +1,8 @@
 package dev.lunaspede.musicmedia.ui.media
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -12,6 +14,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,11 +38,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import dev.lunaspede.musicmedia.R
 import dev.lunaspede.musicmedia.data.MediaItem
+import dev.lunaspede.musicmedia.data.MediaPrefs
 import dev.lunaspede.musicmedia.data.MediaType
-import dev.lunaspede.musicmedia.ui.components.GlassSurface
 import dev.lunaspede.musicmedia.ui.theme.*
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,23 +51,22 @@ import java.util.Locale
 fun MediaViewer(
     items: List<MediaItem>,
     startIndex: Int,
+    mediaPrefs: MediaPrefs,
     onClose: () -> Unit,
-    onDelete: (MediaItem, Int?) -> Unit
+    onEdit: (MediaItem) -> Unit,
+    onDelete: (MediaItem, Int?) -> Unit,
+    onFavoriteChanged: () -> Unit = {}
 ) {
-    androidx.activity.compose.BackHandler { onClose() }
-    val pagerState = rememberPagerState(initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
-    var chromeVisible by remember { mutableStateOf(true) }
-    val context = LocalContext.current
+    BackHandler { onClose() }
+    val pagerState = rememberPagerState(
+        initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    ) { items.size }
+    var imageChrome by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-
-    val scope = rememberCoroutineScope()
+    var favVersion by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
     val current = items.getOrNull(pagerState.currentPage)
-
-    fun goToPage(page: Int) {
-        val target = page.coerceIn(0, items.size - 1)
-        scope.launch { pagerState.animateScrollToPage(target) }
-    }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
@@ -76,125 +79,94 @@ fun MediaViewer(
             val item = items[page]
             val isCurrent = pagerState.currentPage == page
             if (item.type == MediaType.IMAGE) {
-                ZoomableImage(
-                    item = item,
-                    onTap = { chromeVisible = !chromeVisible }
-                )
+                ZoomableImage(item = item, onTap = { imageChrome = !imageChrome })
             } else {
-                VideoPage(
+                GestureVideoPage(
                     item = item,
                     isActive = isCurrent,
-                    onTap = { chromeVisible = !chromeVisible }
+                    onClose = onClose
                 )
             }
         }
 
-        // Previous / Next arrows for tapping through media (swipe also works)
-        androidx.compose.animation.AnimatedVisibility(
-            visible = chromeVisible && items.size > 1 && pagerState.currentPage > 0,
-            modifier = Modifier.align(Alignment.CenterStart),
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut()
-        ) {
-            IconButton(
-                onClick = { goToPage(pagerState.currentPage - 1) },
-                modifier = Modifier
-                    .padding(start = 6.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66000000))
+        // Chrome only for images; videos are pure fullscreen gesture-only
+        if (current?.type == MediaType.IMAGE) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = imageChrome,
+                modifier = Modifier.align(Alignment.TopCenter),
+                enter = androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.fadeOut()
             ) {
-                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous media", tint = Color.White, modifier = Modifier.size(30.dp))
-            }
-        }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = chromeVisible && items.size > 1 && pagerState.currentPage < items.size - 1,
-            modifier = Modifier.align(Alignment.CenterEnd),
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut()
-        ) {
-            IconButton(
-                onClick = { goToPage(pagerState.currentPage + 1) },
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0x66000000))
-            ) {
-                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next media", tint = Color.White, modifier = Modifier.size(30.dp))
-            }
-        }
-
-        // Top chrome
-        androidx.compose.animation.AnimatedVisibility(
-            visible = chromeVisible,
-            modifier = Modifier.align(Alignment.TopCenter),
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xAA000000), Color.Transparent)))
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Close", tint = Color.White)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            current?.displayName ?: "",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val ts = current?.let { if (it.dateTaken > 0) it.dateTaken else it.dateAdded * 1000L } ?: 0L
-                        if (ts > 0) {
-                            Text(
-                                SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(ts)),
-                                color = Color(0xCCFFFFFF),
-                                fontSize = 12.sp
-                            )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color(0xAA000000), Color.Transparent)))
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close", tint = Color.White)
                         }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                current.displayName,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val ts = if (current.dateTaken > 0) current.dateTaken else current.dateAdded * 1000L
+                            if (ts > 0) {
+                                Text(
+                                    SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(ts)),
+                                    color = Color(0xCCFFFFFF),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        Text("${pagerState.currentPage + 1}/${items.size}", color = Color(0xCCFFFFFF), fontSize = 12.sp)
                     }
-                    Text("${pagerState.currentPage + 1}/${items.size}", color = Color(0xCCFFFFFF), fontSize = 12.sp)
                 }
             }
-        }
 
-        // Bottom actions
-        androidx.compose.animation.AnimatedVisibility(
-            visible = chromeVisible && current != null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = imageChrome,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.fadeOut()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
                 ) {
-                    ViewerAction(icon = Icons.Rounded.Share, label = "Share") {
-                        current?.let { shareItem(context, it) }
+                    key(favVersion) {
+                        val fav = mediaPrefs.isFavorite(current)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            ViewerAction(icon = Icons.Rounded.Tune, label = "Edit") { onEdit(current) }
+                            ViewerAction(
+                                icon = if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                label = "Favorite",
+                                tint = if (fav) Color(0xFFFF8A9E) else Color.White
+                            ) {
+                                mediaPrefs.toggleFavorite(current)
+                                favVersion++
+                                onFavoriteChanged()
+                            }
+                            ViewerAction(icon = Icons.Rounded.Share, label = "Share") { shareItem(context, current) }
+                            ViewerAction(icon = Icons.Rounded.Info, label = "Info") { showInfo = true }
+                            ViewerAction(icon = Icons.Rounded.Delete, label = "Delete") { confirmDelete = true }
+                        }
                     }
-                    ViewerAction(icon = Icons.Rounded.Info, label = "Info") { showInfo = true }
-                    ViewerAction(icon = Icons.Rounded.Delete, label = "Delete") { confirmDelete = true }
                 }
             }
         }
     }
 
-    // Info sheet
     if (showInfo && current != null) {
         AlertDialog(
             onDismissRequest = { showInfo = false },
@@ -215,7 +187,6 @@ fun MediaViewer(
         )
     }
 
-    // Delete confirm
     if (confirmDelete && current != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -234,9 +205,17 @@ fun MediaViewer(
 }
 
 @Composable
-private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(12.dp)) {
-        Icon(icon, contentDescription = label, tint = Color.White)
+private fun ViewerAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint)
         Spacer(Modifier.height(4.dp))
         Text(label, color = Color.White, fontSize = 12.sp)
     }
@@ -294,42 +273,130 @@ private fun ZoomableImage(item: MediaItem, onTap: () -> Unit) {
     }
 }
 
+private sealed interface VideoFeedback {
+    data object Pause : VideoFeedback
+    data object Play : VideoFeedback
+    data class Seek(val seconds: Int) : VideoFeedback
+}
+
 @Composable
-private fun VideoPage(item: MediaItem, isActive: Boolean, onTap: () -> Unit) {
+private fun GestureVideoPage(
+    item: MediaItem,
+    isActive: Boolean,
+    onClose: () -> Unit
+) {
     val context = LocalContext.current
     val exoPlayer = remember(item.uri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(ExoMediaItem.fromUri(item.uri))
+            repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
             prepare()
             playWhenReady = false
         }
     }
     DisposableEffect(isActive) {
-        if (isActive) {
-            exoPlayer.playWhenReady = true
-        } else {
-            exoPlayer.playWhenReady = false
-            exoPlayer.pause()
-        }
+        exoPlayer.playWhenReady = isActive
         onDispose { }
     }
     DisposableEffect(item.uri) {
         onDispose { exoPlayer.release() }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                player = exoPlayer
-                useController = true
-                setShowNextButton(false)
-                setShowPreviousButton(false)
-                setBackgroundColor(android.graphics.Color.BLACK)
-                setOnClickListener { onTap() }
+    var feedback by remember(item.uri) { mutableStateOf<VideoFeedback?>(null) }
+    var feedbackKey by remember(item.uri) { mutableIntStateOf(0) }
+    LaunchedEffect(feedbackKey) {
+        if (feedback != null) {
+            kotlinx.coroutines.delay(650)
+            feedback = null
+        }
+    }
+
+    fun showFeedback(f: VideoFeedback) {
+        feedback = f
+        feedbackKey++
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Invisible gesture layer: double taps only; horizontal drags pass through to HorizontalPager
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.uri) {
+                    detectTapGestures(
+                        onDoubleTap = { pos ->
+                            val w = size.width.toFloat()
+                            val x = pos.x / w
+                            when {
+                                x < 0.33f -> {
+                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000).coerceAtLeast(0L))
+                                    showFeedback(VideoFeedback.Seek(-10))
+                                }
+                                x > 0.67f -> {
+                                    exoPlayer.seekTo((exoPlayer.currentPosition + 10_000).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                                    showFeedback(VideoFeedback.Seek(10))
+                                }
+                                else -> {
+                                    if (exoPlayer.isPlaying) {
+                                        exoPlayer.pause()
+                                        showFeedback(VideoFeedback.Pause)
+                                    } else {
+                                        exoPlayer.play()
+                                        showFeedback(VideoFeedback.Play)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+        )
+
+        // Transient feedback ripple (auto-hides; no persistent buttons)
+        val f = feedback
+        if (f != null) {
+            key(feedbackKey) {
+                Box(
+                    modifier = Modifier
+                        .align(
+                            when (f) {
+                                is VideoFeedback.Seek -> if (f.seconds < 0) Alignment.CenterStart else Alignment.CenterEnd
+                                else -> Alignment.Center
+                            }
+                        )
+                        .padding(horizontal = 48.dp)
+                        .size(96.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x88000000)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (f) {
+                        is VideoFeedback.Pause -> Icon(Icons.Rounded.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp))
+                        is VideoFeedback.Play -> Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp))
+                        is VideoFeedback.Seek -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                if (f.seconds < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text("${if (f.seconds > 0) "+" else ""}${f.seconds}s", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
             }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+        }
+    }
 }
 
 private fun shareItem(context: android.content.Context, item: MediaItem) {

@@ -11,7 +11,8 @@ data class Track(
     val durationMs: Long,
     val contentUri: Uri,
     val albumArtUri: Uri?,
-    val dateAdded: Long
+    val dateAdded: Long,
+    val folderName: String = "Music"
 )
 
 data class Album(

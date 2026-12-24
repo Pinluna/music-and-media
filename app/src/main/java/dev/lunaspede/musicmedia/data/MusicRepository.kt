@@ -18,7 +18,8 @@ class MusicRepository(private val context: Context) {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DATE_ADDED
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.BUCKET_DISPLAY_NAME
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 60000"
         val sort = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
@@ -32,6 +33,7 @@ class MusicRepository(private val context: Context) {
             val albumIdCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val dateCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val folderCol = c.getColumnIndex(MediaStore.Audio.Media.BUCKET_DISPLAY_NAME)
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
                 val albumId = c.getLong(albumIdCol)
@@ -50,7 +52,8 @@ class MusicRepository(private val context: Context) {
                         durationMs = c.getLong(durCol),
                         contentUri = contentUri,
                         albumArtUri = artUri,
-                        dateAdded = c.getLong(dateCol)
+                        dateAdded = c.getLong(dateCol),
+                        folderName = (if (folderCol >= 0) c.getString(folderCol) else null)?.takeIf { it.isNotBlank() } ?: "Music"
                     )
                 )
             }

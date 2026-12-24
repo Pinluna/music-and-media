@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import dev.lunaspede.musicmedia.data.MusicPrefs
 import dev.lunaspede.musicmedia.player.PlayerController
 import dev.lunaspede.musicmedia.ui.components.GlassSurface
 import dev.lunaspede.musicmedia.ui.components.LiquidBackground
@@ -121,10 +122,15 @@ fun NowPlayingScreen(
     player: PlayerController,
     onCollapse: () -> Unit,
     isFavorite: (Long) -> Boolean = { false },
-    onToggleFavorite: (Long) -> Unit = {}
+    onToggleFavorite: (Long) -> Unit = {},
+    prefs: MusicPrefs = MusicPrefs(LocalContext.current)
 ) {
     val track = player.currentTrack
     var showQueue by remember { mutableStateOf(false) }
+    var showEq by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var showSpeed by remember { mutableStateOf(false) }
+    var showPlaylistPicker by remember { mutableStateOf(false) }
     BackHandler(enabled = showQueue) { showQueue = false }
     val infinite = rememberInfiniteTransition(label = "np")
     val pulse by infinite.animateFloat(
@@ -333,7 +339,20 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // Extra Samsung Music tools
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                ExtraTool(Icons.Rounded.Timer, "Timer", player.sleepEndMs > System.currentTimeMillis()) { showSleep = true }
+                ExtraTool(Icons.Rounded.GraphicEq, "EQ", player.equalizerOn) { showEq = true }
+                ExtraTool(Icons.Rounded.Speed, "Speed", player.currentSpeed != 1f) { showSpeed = true }
+                ExtraTool(Icons.Rounded.PlaylistAdd, "Playlist", false) { showPlaylistPicker = true }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             // Queue peek / expandable queue
             val queue = player.queue
@@ -405,6 +424,30 @@ fun NowPlayingScreen(
                 }
             }
         }
+    }
+
+    if (showEq) EqualizerDialog(player) { showEq = false }
+    if (showSleep) SleepTimerDialog(player) { showSleep = false }
+    if (showSpeed) PlaybackSpeedDialog(player) { showSpeed = false }
+    if (showPlaylistPicker && track != null) {
+        PlaylistPickerDialog(prefs, track.id) { showPlaylistPicker = false }
+    }
+}
+
+@Composable
+private fun ExtraTool(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable { onClick() }.padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = if (active) Accent else TextSecondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, color = if (active) Accent else TextTertiary, fontSize = 10.sp)
     }
 }
 
