@@ -309,3 +309,49 @@ fun LyricsDialog(
         }
     )
 }
+
+@Composable
+fun BoostDialog(currentPercent: Int, onChange: (Int) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done", color = Accent) } },
+        dismissButton = { TextButton(onClick = { onChange(100) }) { Text("Reset 100%") } },
+        title = { Text("Audio boost", color = TextPrimary) },
+        text = {
+            Column {
+                Text(
+                    "Amplifies audio from 0% to 200% (VLC-style software gain).",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "$currentPercent%",
+                    color = if (currentPercent > 100) Color(0xFFFFC66A) else Accent,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Slider(
+                    value = currentPercent.toFloat(),
+                    onValueChange = { onChange(it.toInt()) },
+                    valueRange = 0f..200f,
+                    steps = 39,
+                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent)
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("0%", color = TextTertiary, fontSize = 11.sp)
+                    Text("100%", color = TextTertiary, fontSize = 11.sp)
+                    Text("200%", color = TextTertiary, fontSize = 11.sp)
+                }
+                if (currentPercent > 100) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Above 100% uses soft limiting to reduce harsh clipping.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+    )
+}

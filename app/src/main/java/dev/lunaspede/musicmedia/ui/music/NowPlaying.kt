@@ -39,6 +39,7 @@ import dev.lunaspede.musicmedia.data.MusicPrefs
 import dev.lunaspede.musicmedia.player.PlayerController
 import dev.lunaspede.musicmedia.ui.components.GlassSurface
 import dev.lunaspede.musicmedia.ui.components.LiquidBackground
+import dev.lunaspede.musicmedia.ui.components.RgbProgressBar
 import dev.lunaspede.musicmedia.ui.theme.*
 import kotlin.math.min
 
@@ -62,21 +63,16 @@ fun MiniPlayer(
             strong = true
         ) {
             Column {
-                // progress line
+                // Animated RGB progress line
                 val progress = if (player.durationMs > 0) player.progressMs.toFloat() / player.durationMs.toFloat() else 0f
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(Color(0x22FFFFFF))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress.coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .background(Brush.horizontalGradient(listOf(Accent, Accent2)))
-                    )
-                }
+                RgbProgressBar(
+                    progress = progress,
+                    height = 4.dp,
+                    trackColor = Color(0x18FFFFFF),
+                    showIndicator = false,
+                    interactive = false,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -134,6 +130,7 @@ fun NowPlayingScreen(
     var showSpeed by remember { mutableStateOf(false) }
     var showPlaylistPicker by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
+    var showBoost by remember { mutableStateOf(false) }
     BackHandler(enabled = showQueue) { showQueue = false }
     val infinite = rememberInfiniteTransition(label = "np")
     val pulse by infinite.animateFloat(
@@ -292,22 +289,32 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(26.dp))
 
-            // Seek
+            // Seek (animated RGB strip + minimal glowing music symbol)
             val duration = (player.durationMs.takeIf { it > 0 } ?: track?.durationMs ?: 0L).coerceAtLeast(1L)
             val progress = player.progressMs.coerceIn(0L, duration)
-            Slider(
-                value = progress.toFloat(),
-                onValueChange = { player.seekTo(it.toLong()) },
-                valueRange = 0f..duration.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = Accent,
-                    activeTrackColor = Accent,
-                    inactiveTrackColor = Color(0x33FFFFFF)
-                ),
+            var scrubbing by remember { mutableStateOf(false) }
+            var scrubFrac by remember { mutableFloatStateOf(0f) }
+            val shown = if (scrubbing) scrubFrac else (progress.toFloat() / duration.toFloat())
+            RgbProgressBar(
+                progress = shown,
+                height = 5.dp,
+                trackColor = Color(0x16FFFFFF),
+                showIndicator = true,
+                interactive = true,
+                onSeek = { frac ->
+                    scrubbing = true
+                    scrubFrac = frac
+                },
+                onSeekFinished = { frac ->
+                    scrubbing = false
+                    player.seekTo((frac * duration).toLong())
+                },
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatDuration(progress), color = TextTertiary, fontSize = 12.sp)
+                val shownMs = if (scrubbing) (scrubFrac * duration).toLong() else progress
+                Text(formatDuration(shownMs), color = TextTertiary, fontSize = 12.sp)
                 Text(formatDuration(duration), color = TextTertiary, fontSize = 12.sp)
             }
 
@@ -369,6 +376,7 @@ fun NowPlayingScreen(
                 ExtraTool(Icons.Rounded.Timer, "Timer", player.sleepEndMs > System.currentTimeMillis()) { showSleep = true }
                 ExtraTool(Icons.Rounded.GraphicEq, "EQ", player.equalizerOn) { showEq = true }
                 ExtraTool(Icons.Rounded.Speed, "Speed", player.currentSpeed != 1f) { showSpeed = true }
+                ExtraTool(Icons.Rounded.VolumeUp, "Boost", player.boostPercent != 100) { showBoost = true }
                 ExtraTool(Icons.Rounded.Lyrics, "Lyrics", false) { showLyrics = true }
                 ExtraTool(Icons.Rounded.PlaylistAdd, "Playlist", false) { showPlaylistPicker = true }
             }
@@ -463,6 +471,9 @@ fun NowPlayingScreen(
     }
     if (showLyrics && track != null) {
         LyricsDialog(player, track) { showLyrics = false }
+    }
+    if (showBoost) {
+        BoostDialog(player.boostPercent, onChange = { player.updateBoostPercent(it) }, onDismiss = { showBoost = false })
     }
 }
 

@@ -56,6 +56,8 @@ class PlayerController(private val context: Context) {
         private set
     var eqPreset by mutableStateOf(prefs.eqPreset())
         private set
+    var boostPercent by mutableIntStateOf(AudioBoostPrefs(context).boostPercent())
+        private set
 
     fun connect() {
         if (controllerFuture != null) return
@@ -78,7 +80,25 @@ class PlayerController(private val context: Context) {
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { syncFromPlayer() }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            syncFromPlayer()
+            // Fade in smoothly after automatic/seek transition (avoids abrupt loud start after fade-out)
+            val c = controller ?: return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
+            ) {
+                fadeJob?.cancel()
+                fadeJob = scope.launch {
+                    fading = true
+                    c.volume = 0f
+                    // let decoder settle a touch to avoid pop
+                    delay(40)
+                    fadeVolume(1f, 700)
+                    fading = false
+                }
+            }
+        }
         override fun onPlaybackStateChanged(playbackState: Int) { syncFromPlayer() }
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { shuffleEnabled = shuffleModeEnabled }
         override fun onRepeatModeChanged(mode: Int) { repeatMode = mode }
@@ -129,17 +149,54 @@ class PlayerController(private val context: Context) {
         )
     }
 
+    private var fading = false
+    private var fadeJob: Job? = null
+    private var lastFadedTrackId: Long? = null
+
     private fun startProgressLoop() {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (isActive) {
-                controller?.let {
-                    progressMs = it.currentPosition.coerceAtLeast(0L)
-                    durationMs = it.duration.coerceAtLeast(0L)
+                val c = controller
+                if (c != null) {
+                    progressMs = c.currentPosition.coerceAtLeast(0L)
+                    durationMs = c.duration.coerceAtLeast(0L)
+                    // Smooth auto-transition: fade out near end of track (no silence gap, next fades in on transition)
+                    val dur = c.duration
+                    val pos = c.currentPosition
+                    val remaining = dur - pos
+                    val trackId = currentTrack?.id
+                    if (!fading && c.isPlaying && dur > 1500 && remaining in 1..700 && trackId != null && lastFadedTrackId != trackId && c.hasNextMediaItem()) {
+                        lastFadedTrackId = trackId
+                        fadeVolume(0f, 650)
+                    }
                 }
-                delay(400)
+                delay(120)
             }
         }
+    }
+
+    private suspend fun fadeVolume(target: Float, durationMs: Int) {
+        val c = controller ?: return
+        val start = c.volume
+        if (durationMs <= 0 || kotlin.math.abs(start - target) < 0.01f) {
+            c.volume = target
+            return
+        }
+        val steps = (durationMs / 16).coerceAtLeast(8)
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps
+            // equal-power-ish curve for smoother perceived loudness
+            val eased = if (target > start) {
+                kotlin.math.sin((t * Math.PI / 2)).toFloat()
+            } else {
+                kotlin.math.cos((t * Math.PI / 2)).toFloat()
+            }
+            val v = if (target > start) start + (target - start) * eased else target + (start - target) * eased
+            c.volume = v.coerceIn(0f, 1f)
+            delay(16)
+        }
+        c.volume = target.coerceIn(0f, 1f)
     }
 
     private fun startSleepTimerLoop() {
@@ -168,6 +225,12 @@ class PlayerController(private val context: Context) {
         currentSpeed = value.coerceIn(0.5f, 2.0f)
         controller?.playbackParameters = PlaybackParameters(currentSpeed)
         prefs.setPlaybackSpeed(currentSpeed)
+    }
+
+    fun updateBoostPercent(percent: Int) {
+        val clamped = AudioBoost.clampPercent(percent)
+        boostPercent = clamped
+        PlaybackService.instance?.applyBoostPercent(clamped) ?: AudioBoostPrefs(context).setBoostPercent(clamped)
     }
 
     fun setEqEnabled(on: Boolean) {
@@ -228,9 +291,18 @@ class PlayerController(private val context: Context) {
         currentTrack = tracks[safeIndex]
         prefs.recordPlayed(tracks[safeIndex].id)
         val items = tracks.map { it.toMediaItem() }
-        c.setMediaItems(items, safeIndex, 0L)
-        c.prepare()
-        c.play()
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            fading = true
+            fadeVolume(0f, 180)
+            c.setMediaItems(items, safeIndex, 0L)
+            c.prepare()
+            c.play()
+            c.volume = 0f
+            delay(40)
+            fadeVolume(1f, 500)
+            fading = false
+        }
     }
 
     fun playTrack(track: Track, all: List<Track>) {
@@ -249,14 +321,33 @@ class PlayerController(private val context: Context) {
 
     fun next() {
         val c = controller ?: return
-        if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekTo(0, 0)
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            fading = true
+            fadeVolume(0f, 220)
+            if (c.hasNextMediaItem()) c.seekToNextMediaItem() else c.seekTo(0, 0)
+            c.play()
+            c.volume = 0f
+            delay(40)
+            fadeVolume(1f, 500)
+            fading = false
+        }
     }
 
     fun previous() {
         val c = controller ?: return
-        if (c.currentPosition > 3000) c.seekTo(0)
-        else if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
-        else c.seekTo(0)
+        if (c.currentPosition > 3000) { c.seekTo(0); return }
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            fading = true
+            fadeVolume(0f, 220)
+            if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem() else c.seekTo(0)
+            c.play()
+            c.volume = 0f
+            delay(40)
+            fadeVolume(1f, 500)
+            fading = false
+        }
     }
 
     fun seekTo(ms: Long) { controller?.seekTo(ms.coerceAtLeast(0L)) }

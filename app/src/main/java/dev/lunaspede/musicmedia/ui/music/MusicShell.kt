@@ -52,7 +52,8 @@ private enum class MusicTab(val label: String) {
 fun MusicShell(
     player: PlayerController,
     onBackHome: () -> Unit,
-    onRequestPermission: () -> Unit = {}
+    onRequestPermission: () -> Unit = {},
+    openNowPlayingRequest: Int = 0
 ) {
     val context = LocalContext.current
     val repo = remember { MusicRepository(context) }
@@ -90,6 +91,12 @@ fun MusicShell(
         albums = repo.buildAlbums(t)
         artists = repo.buildArtists(t)
         loading = false
+    }
+
+    LaunchedEffect(openNowPlayingRequest) {
+        if (openNowPlayingRequest > 0) {
+            showNowPlaying = true
+        }
     }
 
     val filteredTracks = remember(tracks, query, sortMode, showFavoritesOnly, favVersion) {

@@ -36,7 +36,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.ui.PlayerView
+import dev.lunaspede.musicmedia.player.AudioBoost
+import dev.lunaspede.musicmedia.player.AudioBoostPrefs
+import dev.lunaspede.musicmedia.player.BoostAudioProcessor
+import dev.lunaspede.musicmedia.ui.components.RgbProgressBar
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import dev.lunaspede.musicmedia.R
@@ -85,7 +91,7 @@ fun MediaViewer(
                 GestureVideoPage(
                     item = item,
                     isActive = isCurrent,
-                    onClose = onClose
+                    onInfo = { showInfo = true }
                 )
             }
         }
@@ -357,20 +363,68 @@ private sealed interface VideoFeedback {
 private fun GestureVideoPage(
     item: MediaItem,
     isActive: Boolean,
-    onClose: () -> Unit
+    onInfo: () -> Unit
 ) {
     val context = LocalContext.current
+    val boostPrefs = remember { AudioBoostPrefs(context) }
+    var boostPercent by remember(item.uri) { mutableIntStateOf(boostPrefs.boostPercent()) }
+    val boostProcessor = remember(item.uri) { BoostAudioProcessor().apply { setBoostPercent(boostPercent) } }
     val exoPlayer = remember(item.uri) {
-        ExoPlayer.Builder(context).build().apply {
+        val rf = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(boostProcessor))
+                    .build()
+            }
+        }.setEnableAudioFloatOutput(true)
+        ExoPlayer.Builder(context, rf).build().apply {
             setMediaItem(ExoMediaItem.fromUri(item.uri))
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF
+            volume = 1f
             prepare()
             playWhenReady = false
         }
     }
-    DisposableEffect(isActive) {
-        exoPlayer.playWhenReady = isActive
-        onDispose { }
+
+    var showControls by remember(item.uri) { mutableStateOf(true) }
+    var isPlaying by remember(item.uri) { mutableStateOf(false) }
+    var positionMs by remember(item.uri) { mutableLongStateOf(0L) }
+    var durationMs by remember(item.uri) { mutableLongStateOf(item.durationMs.coerceAtLeast(0L)) }
+    var scrubbing by remember(item.uri) { mutableStateOf(false) }
+    var scrubPos by remember(item.uri) { mutableFloatStateOf(0f) }
+
+    fun updateBoost(value: Int) {
+        val c = AudioBoost.clampPercent(value)
+        boostPercent = c
+        boostProcessor.setBoostPercent(c)
+        boostPrefs.setBoostPercent(c)
+    }
+
+    // Open paused when this video becomes active; pause when leaving.
+    LaunchedEffect(isActive, item.uri) {
+        if (isActive) {
+            exoPlayer.playWhenReady = false
+            exoPlayer.pause()
+        } else {
+            exoPlayer.pause()
+            exoPlayer.playWhenReady = false
+        }
+    }
+    // Progress polling.
+    LaunchedEffect(item.uri) {
+        while (true) {
+            isPlaying = exoPlayer.isPlaying
+            if (!scrubbing) positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val d = exoPlayer.duration
+            durationMs = if (d > 0) d else item.durationMs.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(250)
+        }
     }
     DisposableEffect(item.uri) {
         onDispose { exoPlayer.release() }
@@ -384,7 +438,6 @@ private fun GestureVideoPage(
             feedback = null
         }
     }
-
     fun showFeedback(f: VideoFeedback) {
         feedback = f
         feedbackKey++
@@ -396,19 +449,31 @@ private fun GestureVideoPage(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    controllerAutoShow = false
+                    controllerShowTimeoutMs = 0
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     setBackgroundColor(android.graphics.Color.BLACK)
                     resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    hideController()
+                    isClickable = false
+                    isFocusable = false
                 }
+            },
+            update = { view ->
+                view.player = exoPlayer
+                view.useController = false
+                view.hideController()
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Invisible gesture layer: double taps only; horizontal drags pass through to HorizontalPager
+        // Gesture layer: single tap toggles overlay, double taps keep YouTube-style seek/play-pause.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(item.uri) {
                     detectTapGestures(
+                        onTap = { showControls = !showControls },
                         onDoubleTap = { pos ->
                             val w = size.width.toFloat()
                             val x = pos.x / w
@@ -418,7 +483,9 @@ private fun GestureVideoPage(
                                     showFeedback(VideoFeedback.Seek(-10))
                                 }
                                 x > 0.67f -> {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition + 10_000).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L)))
+                                    val dur = exoPlayer.duration
+                                    val target = exoPlayer.currentPosition + 10_000
+                                    exoPlayer.seekTo(if (dur > 0) target.coerceAtMost(dur) else target)
                                     showFeedback(VideoFeedback.Seek(10))
                                 }
                                 else -> {
@@ -435,6 +502,130 @@ private fun GestureVideoPage(
                     )
                 }
         )
+
+        // Toggleable overlay controls.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showControls,
+            modifier = Modifier.fillMaxSize(),
+            enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top-right volume boost (part of toggleable overlay)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(10.dp)
+                ) {
+                    var showBoostPanel by remember(item.uri) { mutableStateOf(false) }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0x66000000))
+                                .clickable { showBoostPanel = !showBoostPanel }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.VolumeUp, contentDescription = "Volume boost", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${boostPercent}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        if (showBoostPanel) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .width(220.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xB3000000))
+                                    .padding(12.dp)
+                            ) {
+                                Text("Volume boost", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Slider(
+                                    value = boostPercent.toFloat(),
+                                    onValueChange = { updateBoost(it.toInt()) },
+                                    valueRange = 0f..200f,
+                                    steps = 39
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("0", color = Color(0xCCFFFFFF), fontSize = 10.sp)
+                                    Text("100", color = Color(0xCCFFFFFF), fontSize = 10.sp)
+                                    Text("200", color = Color(0xCCFFFFFF), fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom thin strip: play/pause, seek bar, elapsed/total, info.
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                        .navigationBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    val safeDuration = durationMs.coerceAtLeast(0L)
+                    val shownPos = if (scrubbing) scrubPos.toLong().coerceIn(0L, safeDuration.coerceAtLeast(0L)) else positionMs.coerceIn(0L, safeDuration.coerceAtLeast(0L))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Text(
+                            formatDuration(shownPos),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            modifier = Modifier.widthIn(min = 40.dp)
+                        )
+                        RgbProgressBar(
+                            progress = if (safeDuration > 0) shownPos.toFloat() / safeDuration.toFloat() else 0f,
+                            height = 3.dp,
+                            trackColor = Color(0x26FFFFFF),
+                            showIndicator = false,
+                            interactive = true,
+                            onSeek = { frac ->
+                                scrubbing = true
+                                scrubPos = frac * safeDuration.toFloat()
+                            },
+                            onSeekFinished = { frac ->
+                                val target = (frac * safeDuration.toFloat()).toLong().coerceIn(0L, safeDuration.coerceAtLeast(0L))
+                                exoPlayer.seekTo(target)
+                                positionMs = target
+                                scrubbing = false
+                            },
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                        )
+                        Text(
+                            formatDuration(safeDuration),
+                            color = Color(0xDDFFFFFF),
+                            fontSize = 11.sp,
+                            modifier = Modifier.widthIn(min = 40.dp)
+                        )
+                        IconButton(onClick = onInfo, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = "Info",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // Transient feedback ripple (auto-hides; no persistent buttons)
         val f = feedback

@@ -13,8 +13,8 @@ android {
         applicationId = "dev.lunaspede.musicmedia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2286
-        versionName = "2.28.6"
+        versionCode = 2290
+        versionName = "2.29.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -75,6 +75,8 @@ dependencies {
 
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

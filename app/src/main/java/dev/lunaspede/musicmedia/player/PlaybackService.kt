@@ -1,15 +1,19 @@
 package dev.lunaspede.musicmedia.player
 
 import androidx.media3.common.AudioAttributes
+import android.app.PendingIntent
+import android.content.Intent
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import dev.lunaspede.musicmedia.MainActivity
 
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private val boostProcessor = BoostAudioProcessor()
 
     override fun onCreate() {
         setMediaNotificationProvider(
@@ -19,7 +23,25 @@ class PlaybackService : MediaSessionService() {
                 .build()
         )
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        val boostPrefs = AudioBoostPrefs(this)
+        boostProcessor.setBoostPercent(boostPrefs.boostPercent())
+        instance = this
+
+        val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(boostProcessor))
+                    .build()
+            }
+        }.setEnableAudioFloatOutput(true)
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -35,7 +57,20 @@ class PlaybackService : MediaSessionService() {
                 onAudioSessionIdChanged?.invoke(audioSessionId)
             }
         })
-        mediaSession = MediaSession.Builder(this, player).build()
+        val sessionIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_OPEN_NOW_PLAYING
+            putExtra(EXTRA_OPEN_NOW_PLAYING, true)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            1001,
+            sessionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        mediaSession = MediaSession.Builder(this, player)
+            .setSessionActivity(pendingIntent)
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -49,11 +84,20 @@ class PlaybackService : MediaSessionService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    fun applyBoostPercent(percent: Int) {
+        val clamped = AudioBoost.clampPercent(percent)
+        boostProcessor.setBoostPercent(clamped)
+        AudioBoostPrefs(this).setBoostPercent(clamped)
+    }
+
+    fun currentBoostPercent(): Int = boostProcessor.boostPercent()
+
     override fun onDestroy() {
         mediaSession?.run {
             player.release()
             release()
         }
+        if (instance === this) instance = null
         mediaSession = null
         audioSessionId = 0
         onAudioSessionIdChanged = null
@@ -61,8 +105,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_OPEN_NOW_PLAYING = "dev.lunaspede.musicmedia.OPEN_NOW_PLAYING"
+        const val EXTRA_OPEN_NOW_PLAYING = "open_now_playing"
         @Volatile
         var audioSessionId: Int = 0
         var onAudioSessionIdChanged: ((Int) -> Unit)? = null
+        @Volatile
+        var instance: PlaybackService? = null
     }
 }

@@ -37,6 +37,7 @@ import dev.lunaspede.musicmedia.ui.components.GlassSurface
 import dev.lunaspede.musicmedia.ui.components.LiquidBackground
 import dev.lunaspede.musicmedia.ui.media.MediaShell
 import dev.lunaspede.musicmedia.ui.music.MusicShell
+import dev.lunaspede.musicmedia.ui.vault.VaultScreen
 import dev.lunaspede.musicmedia.ui.theme.Accent
 import dev.lunaspede.musicmedia.ui.theme.Accent2
 import dev.lunaspede.musicmedia.ui.theme.TextPrimary
@@ -49,9 +50,19 @@ private enum class HomeDest { HOME, MUSIC, MEDIA }
 fun AppRoot(
     hasPermission: Boolean,
     onRequestPermission: () -> Unit,
-    player: PlayerController
+    player: PlayerController,
+    openNowPlayingRequest: Int = 0
 ) {
     var dest by remember { mutableStateOf(HomeDest.HOME) }
+    var showVault by remember { mutableStateOf(false) }
+    var logoTapCount by remember { mutableIntStateOf(0) }
+    var logoTapWindow by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(openNowPlayingRequest) {
+        if (openNowPlayingRequest > 0) {
+            dest = HomeDest.MUSIC
+        }
+    }
 
     // Permission gate
     if (!hasPermission) {
@@ -63,25 +74,47 @@ fun AppRoot(
         dest = HomeDest.HOME
     }
 
-    AnimatedContent(
-        targetState = dest,
-        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
-        label = "root"
-    ) { d ->
-        when (d) {
-            HomeDest.HOME -> HomeChooser(
-                onMusic = { dest = HomeDest.MUSIC },
-                onMedia = { dest = HomeDest.MEDIA }
-            )
-            HomeDest.MUSIC -> MusicShell(
-                player = player,
-                onBackHome = { dest = HomeDest.HOME },
-                onRequestPermission = onRequestPermission
-            )
-            HomeDest.MEDIA -> MediaShell(
-                onBackHome = { dest = HomeDest.HOME },
-                onRequestPermission = onRequestPermission
-            )
+    Box(Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = dest,
+            transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
+            label = "root"
+        ) { d ->
+            when (d) {
+                HomeDest.HOME -> HomeChooser(
+                    onMusic = { dest = HomeDest.MUSIC },
+                    onMedia = { dest = HomeDest.MEDIA },
+                    onLogoTap = {
+                        val now = System.currentTimeMillis()
+                        if (now - logoTapWindow > 1200L) {
+                            logoTapCount = 1
+                            logoTapWindow = now
+                        } else {
+                            logoTapCount++
+                            logoTapWindow = now
+                        }
+                        if (logoTapCount >= 3) {
+                            logoTapCount = 0
+                            logoTapWindow = 0L
+                            showVault = true
+                        }
+                    }
+                )
+                HomeDest.MUSIC -> MusicShell(
+                    player = player,
+                    onBackHome = { dest = HomeDest.HOME },
+                    onRequestPermission = onRequestPermission,
+                    openNowPlayingRequest = openNowPlayingRequest
+                )
+                HomeDest.MEDIA -> MediaShell(
+                    onBackHome = { dest = HomeDest.HOME },
+                    onRequestPermission = onRequestPermission
+                )
+            }
+        }
+
+        if (showVault) {
+            VaultScreen(onClose = { showVault = false })
         }
     }
 }
@@ -137,7 +170,8 @@ private fun PermissionScreen(onRequestPermission: () -> Unit) {
 @Composable
 private fun HomeChooser(
     onMusic: () -> Unit,
-    onMedia: () -> Unit
+    onMedia: () -> Unit,
+    onLogoTap: () -> Unit
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight * 1.2f
@@ -155,7 +189,12 @@ private fun HomeChooser(
                 Image(
                     painter = painterResource(R.drawable.logo_mark),
                     contentDescription = "Music & Media logo",
-                    modifier = Modifier.size(if (landscape) 56.dp else 96.dp),
+                    modifier = Modifier
+                        .size(if (landscape) 56.dp else 96.dp)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        ) { onLogoTap() },
                     contentScale = ContentScale.Fit
                 )
                 Spacer(Modifier.height(if (landscape) 6.dp else 14.dp))

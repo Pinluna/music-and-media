@@ -1,26 +1,29 @@
 package dev.lunaspede.musicmedia
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import dev.lunaspede.musicmedia.player.PlaybackService
 import dev.lunaspede.musicmedia.player.PlayerController
 import dev.lunaspede.musicmedia.ui.AppRoot
 import dev.lunaspede.musicmedia.ui.theme.MusicMediaTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     lateinit var playerController: PlayerController
         private set
 
     private var hasMediaPermission by mutableStateOf(false)
+    private var openNowPlayingRequest by mutableStateOf(0)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -42,15 +45,24 @@ class MainActivity : ComponentActivity() {
             requestNeededPermissions()
         }
 
+        handleOpenNowPlayingIntent(intent)
+
         setContent {
             MusicMediaTheme {
                 AppRoot(
                     hasPermission = hasMediaPermission,
                     onRequestPermission = { requestNeededPermissions() },
-                    player = playerController
+                    player = playerController,
+                    openNowPlayingRequest = openNowPlayingRequest
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenNowPlayingIntent(intent)
     }
 
     override fun onResume() {
@@ -59,6 +71,14 @@ class MainActivity : ComponentActivity() {
         if (granted && !hasMediaPermission) {
             hasMediaPermission = true
             playerController.connect()
+        }
+    }
+
+    private fun handleOpenNowPlayingIntent(intent: Intent?) {
+        if (intent?.action == PlaybackService.ACTION_OPEN_NOW_PLAYING ||
+            intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true
+        ) {
+            openNowPlayingRequest++
         }
     }
 
