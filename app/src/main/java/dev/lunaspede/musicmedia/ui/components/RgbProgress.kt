@@ -8,10 +8,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -31,13 +30,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -90,6 +88,8 @@ fun RgbProgressBar(
     val density = LocalDensity.current
     val indicatorSize = 24.dp
     val touchHeight = if (interactive) 34.dp else height + 8.dp
+    // Never report exactly 1.0 so a tap/drag at the right edge cannot land on track end.
+    fun fractionOf(x: Float): Float = (x / widthPx).coerceIn(0f, 0.99f)
 
     Box(
         modifier = modifier
@@ -99,29 +99,27 @@ fun RgbProgressBar(
             .then(
                 if (interactive) {
                     Modifier.pointerInput(widthPx) {
-                        detectTapGestures { pos ->
-                            val p = (pos.x / widthPx).coerceIn(0f, 1f)
-                            dragProgress = p
-                            onSeek?.invoke(p)
-                            onSeekFinished?.invoke(p)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var pos = down.position
+                            dragging = true
+                            dragProgress = fractionOf(pos.x)
+                            onSeek?.invoke(dragProgress)
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull() ?: break
+                                pos = change.position
+                                change.positionChange()
+                                dragProgress = fractionOf(pos.x)
+                                onSeek?.invoke(dragProgress)
+                                change.consume()
+                            } while (event.changes.any { it.pressed })
+                            dragging = false
+                            val final = fractionOf(pos.x)
+                            // Single gesture -> single seek; handles both tap and drag without double-firing.
+                            onSeekFinished?.invoke(final)
                         }
-                    }.pointerInput(widthPx) {
-                        detectDragGestures(
-                            onDragStart = { pos ->
-                                dragging = true
-                                dragProgress = (pos.x / widthPx).coerceIn(0f, 1f)
-                                onSeek?.invoke(dragProgress)
-                            },
-                            onDragEnd = {
-                                dragging = false
-                                onSeekFinished?.invoke(dragProgress)
-                            },
-                            onDragCancel = { dragging = false },
-                            onDrag = { change, _ ->
-                                dragProgress = (change.position.x / widthPx).coerceIn(0f, 1f)
-                                onSeek?.invoke(dragProgress)
-                            }
-                        )
                     }
                 } else Modifier
             ),
@@ -171,13 +169,11 @@ fun RgbProgressBar(
         // Slim glowing minimal music symbol indicator (music now playing)
         if (showIndicator) {
             val x = (widthPx * shown).coerceIn(0f, widthPx)
-            val xDp = with(density) { x.toDp() }
             Box(
                 modifier = Modifier
                     .offset { IntOffset((x - with(density) { indicatorSize.toPx() } / 2f).roundToInt(), 0) }
                     .size(indicatorSize)
             ) {
-                // glow
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -203,7 +199,6 @@ fun RgbProgressBar(
 
 @Composable
 private fun animatedRgbBrush(shift: Float): Brush {
-    // Shift colors by animating start/end offsets.
     val width = 1200f
     val offset = shift * width
     return Brush.linearGradient(

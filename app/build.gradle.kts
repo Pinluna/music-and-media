@@ -13,8 +13,8 @@ android {
         applicationId = "dev.lunaspede.musicmedia"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2290
-        versionName = "2.29.0"
+        versionCode = 2291
+        versionName = "2.29.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -38,6 +38,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
